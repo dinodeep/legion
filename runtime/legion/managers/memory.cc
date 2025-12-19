@@ -40,6 +40,47 @@
 #include "legion/nodes/region.h"
 #include "legion/tasks/single.h"
 
+namespace {
+
+#define NS_PER_US 1000
+
+class Timer {
+public:
+  explicit Timer(std::string_view name) noexcept : name_{name} {}
+  ~Timer() {
+    std::uint64_t total_us = total_ns_ / NS_PER_US;
+    std::uint64_t avg_us = (total_ns_ / total_times_) / NS_PER_US;
+    std::cout << name_ << ": " << total_us << " us (count: " << total_times_ << ", avg: " << avg_us << ")" << std::endl;
+  }
+
+  void start() {
+    assert(!started_);
+    started_ = true;
+    start_ns_ = Realm::Clock::current_time_in_nanoseconds();
+  }
+
+  void stop() {
+    std::uint64_t end_ns = Realm::Clock::current_time_in_nanoseconds();
+    total_ns_ += end_ns - start_ns_;
+    total_times_++;
+    assert(started_);
+    started_ = false;
+  }
+
+private:
+  std::string_view name_;
+  bool started_;
+  std::uint64_t start_ns_;
+  std::uint64_t total_ns_;
+  std::uint64_t total_times_;
+
+};
+
+Timer create_instance_timer{"PhysicalInstance::create_instance(...)"};
+Timer allocator_succeeded_timer{"allocator.succeeded()"};
+
+} // namespace
+
 namespace Legion {
   namespace Internal {
 
@@ -5016,13 +5057,18 @@ namespace Legion {
           runtime->profiler->add_inst_request(
               requests, creator_uid, unique_event);
         // Check to see if we have a hole instance, if we do then redistrict
+        create_instance_timer.start();
         if (hole_instance.exists())
           use_event = RtEvent(hole_instance.redistrict(
               instance, layout, requests, alloc_precondition));
         else
           use_event = RtEvent(PhysicalInstance::create_instance(
               instance, memory, *layout, requests, alloc_precondition));
-        if (allocator.succeeded())
+        create_instance_timer.stop();
+        allocator_succeeded_timer.start();
+        bool result = allocator.succeeded();
+        allocator_succeeded_timer.stop();
+        if (result)
         {
           // Only record this if we succeeded in the allocation
           if (implicit_profiler != nullptr)
